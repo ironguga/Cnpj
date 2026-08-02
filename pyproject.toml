@@ -1,0 +1,24 @@
+[project]
+name = "originacao-cnpj"
+version = "0.1.0"
+description = "Originador de alvos de aquisição a partir dos dados abertos do CNPJ (Receita Federal)"
+requires-python = ">=3.11"
+dependencies = [
+    "duckdb>=1.2",
+    "requests>=2.31",
+    "PyYAML>=6.0",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+originacao = "originacao.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["originacao"]

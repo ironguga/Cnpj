@@ -1,0 +1,116 @@
+# =============================================================================
+# Configuração única do originador de alvos de aquisição (base CNPJ / Receita).
+# Toda a tese é calibrada aqui — nenhum parâmetro fica hardcodado em Python.
+# =============================================================================
+
+# Competência da base: "auto" detecta a mais recente disponível no servidor da
+# Receita (com fallback para a anterior), ou fixe "AAAA-MM".
+competencia: auto
+
+# A Receita publica os dados num Nextcloud (SERPRO) via share público.
+# host + share_token montam as URLs WebDAV: {host}/public.php/webdav/{AAAA-MM}/{arquivo}
+receita:
+  host: https://arquivos.receitafederal.gov.br
+  share_token: YggdBLfdninEJX9   # share público oficial "Dados Abertos CNPJ"
+
+paths:
+  # Raiz de trabalho: zips, CSVs extraídos, Parquet e spill do DuckDB.
+  # Precisa de ~100 GB livres para a carga completa (5 GB zip + 85 GB CSV +
+  # ~8 GB Parquet). Com remover_csv_apos_parquet: true o pico cai bastante.
+  dados: ./data
+
+download:
+  paralelismo: 3        # conexões simultâneas; a Receita não gosta de mais
+  tentativas: 8         # retries por arquivo, backoff exponencial
+  timeout_s: 120
+  verificar_zip: true   # testa CRC de cada zip após o download
+  # download sempre retoma de onde parou (Range header)
+
+duckdb:
+  memory_limit: 4GB     # obrigatório p/ caber em 8 GB de RAM; spill em disco
+  threads: 4
+
+ingestao:
+  ignorar_linhas_invalidas: true   # a base da Receita tem linhas malformadas raras
+  remover_zip_apos_extracao: false
+  remover_csv_apos_parquet: false  # true economiza ~85 GB após a conversão
+
+# -----------------------------------------------------------------------------
+# Filtros de escopo (Fase 2 — motor de scoring)
+# -----------------------------------------------------------------------------
+filtros:
+  uf: []                # vazio = Brasil inteiro; ex.: ["RS", "SC"]
+  municipios: []        # códigos da tabela municipios da Receita; vazio = todos
+  perfil_cnae: servicos_recorrentes
+  incluir_cnae_secundaria: false  # se true, o match de CNAE também olha as secundárias
+
+  # Naturezas jurídicas compráveis. Vazio = todas exceto públicas.
+  # 2046 = S/A fechada, 2062 = Ltda, 2135 = Empresário individual
+  naturezas_permitidas: ["2046", "2062", "2135"]
+
+# Filtros duros: quem cai aqui NÃO entra na lista de jeito nenhum.
+filtros_duros:
+  situacao_cadastral: ["02"]        # somente ativas
+  somente_matriz: true
+  excluir_mei: true
+  excluir_natureza_publica: true    # naturezas 1xxx
+  excluir_socio_pf_faixas: ["3", "4"]  # sócio PF de 21 a 40 anos = fora
+  excluir_socio_pj: false           # false = penaliza no score; true = descarta
+
+# -----------------------------------------------------------------------------
+# Perfis de CNAE (prefixos sobre o código de 7 dígitos, sem pontuação)
+# -----------------------------------------------------------------------------
+perfis_cnae:
+  servicos_recorrentes:
+    - "69206"    # atividades de contabilidade
+    - "81214"    # limpeza em prédios e domicílios
+    - "81222"    # imunização e controle de pragas urbanas
+    - "80111"    # vigilância e segurança privada
+    - "80200"    # monitoramento de sistemas de segurança
+    - "33147"    # manutenção e reparação de máquinas e equipamentos
+    - "43215"    # instalações elétricas
+    - "43223"    # instalações hidráulicas, de aquecimento e ar
+    - "77314"    # locação de máquinas agrícolas
+    - "77322"    # locação de máquinas p/ construção
+    - "77331"    # locação de máquinas de escritório
+    - "77390"    # locação de outras máquinas e equipamentos
+    - "8599601"  # autoescola (formação de condutores)
+    - "8640202"  # laboratório de análises clínicas
+    - "71201"    # testes e análises técnicas
+  logistica_portuaria:
+    - "5250801"  # comissária de despachos
+    - "5250802"  # despachante aduaneiro
+    - "5250803"  # agenciamento de cargas
+    - "5250804"  # organização logística do transporte de carga
+    - "52117"    # armazéns gerais / depósitos
+    - "52125"    # carga e descarga
+    - "49302"    # transporte rodoviário de carga
+    - "52311"    # gestão de portos e terminais
+    - "52320"    # agenciamento marítimo
+    - "52397"    # outras atividades auxiliares do transporte aquaviário
+
+# -----------------------------------------------------------------------------
+# Score 0–100 (Fase 2). Cada componente sai em coluna separada no export.
+# -----------------------------------------------------------------------------
+score:
+  pesos:
+    envelhecimento: 20      # faixa etária mínima dos sócios PF; 71+ pesa mais
+    ausencia_sucessor: 30   # nenhum sócio PF nas faixas 3–5 (21–50)
+    concentracao: 10        # 1 a 3 sócios
+    maturidade: 10          # 15–60 anos de atividade
+    estabilidade: 10        # sem entrada de sócio novo nos últimos N anos
+    porte: 10               # capital social + porte + saída do Simples
+    filiais: 5              # matriz com 2+ filiais ativas
+    ausencia_socio_pj: 5    # sem PJ no quadro (se excluir_socio_pj: false)
+  parametros:
+    faixa_etaria_desconhecida: penalizar  # penalizar | excluir | ignorar (faixa 0)
+    bonus_representante_legal: true  # sócio idoso com representante legal = sinal forte
+    anos_estabilidade: 5
+    maturidade_min_anos: 15
+    maturidade_max_anos: 60
+    max_socios: 3
+    min_filiais_ativas: 2
+
+saida:
+  formatos: ["csv", "parquet"]
+  diretorio: ./data/saida
